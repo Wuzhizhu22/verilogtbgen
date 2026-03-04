@@ -9,84 +9,84 @@ import os
 
 def generate_testbench(json_file, output_file):
     """根据 JSON 分析结果生成测试平台"""
-    
-    with open(json_file, 'r', encoding='utf-8') as f:
+
+    with open(json_file, "r", encoding="utf-8") as f:
         data = json.load(f)
-    
-    module_name = data['module_name']
-    parameters = data.get('parameters', {})
-    ports = data['ports']
-    
-    tb_module_name = f'test_{module_name}'
-    inst_name = f'inst_{module_name}'
-    
-    with open(output_file, 'w', encoding='utf-8') as f:
-        f.write('`timescale 1ns / 1ps\n')
-        f.write('/*------------------------------------------------\n')
-        f.write('Testbench file made by JSONTestbenchGen.py\n')
-        f.write('------------------------------------------------*/\n\n\n')
-        
-        f.write(f'module {tb_module_name} ();\n\n')
-        
+
+    module_name = data["module_name"]
+    parameters = data.get("parameters", {})
+    ports = data["ports"]
+
+    tb_module_name = f"test_{module_name}"
+    inst_name = f"inst_{module_name}"
+
+    with open(output_file, "w", encoding="utf-8") as f:
+        f.write("`timescale 1ns / 1ps\n")
+        f.write("/*------------------------------------------------\n")
+        f.write("Testbench file made by JSONTestbenchGen.py\n")
+        f.write("------------------------------------------------*/\n\n\n")
+
+        f.write(f"module {tb_module_name} ();\n\n")
+
         if parameters:
-            f.write('  // Parameters\n')
+            f.write("  // Parameters\n")
             for param_name, param_value in parameters.items():
-                f.write(f'  parameter {param_name} = {param_value};\n')
-            f.write('\n')
-        
-        f.write('  // Signals\n')
+                f.write(f"  parameter {param_name} = {param_value};\n")
+            f.write("\n")
+
+        f.write("  // Signals\n")
         for port in ports:
-            port_name = port['name']
-            direction = port['direction']
-            width = port['width']
-            
-            if direction == 'Input':
-                if width == '1':
-                    f.write(f'  reg {port_name};\n')
+            port_name = port["name"]
+            direction = port["direction"]
+            width = port["width"]
+
+            if direction == "input":
+                if width == "1":
+                    f.write(f"  reg {port_name};\n")
                 else:
-                    f.write(f'  reg {width} {port_name};\n')
+                    f.write(f"  reg {width} {port_name};\n")
             else:
-                if width == '1':
-                    f.write(f'  wire {port_name};\n')
+                if width == "1":
+                    f.write(f"  wire {port_name};\n")
                 else:
-                    f.write(f'  wire {width} {port_name};\n')
-        
-        f.write('\n\n\n')
-        
-        f.write('  initial begin\n')
-        
+                    f.write(f"  wire {width} {port_name};\n")
+
+        f.write("\n\n")
+
+        f.write("  initial begin\n")
+
         for port in ports:
-            if port['direction'] == 'Input':
-                port_name = port['name']
-                f.write(f'    {port_name} = \'d0;\n')
-        
-        f.write('  end\n\n\n')
-        
-        f.write(f'  {module_name}')
+            if port["direction"] == "input":
+                port_name = port["name"]
+                f.write(f"    {port_name} = 'd0;\n")
+
+        f.write("  end\n\n\n")
+
+        f.write(f"  {module_name}")
         if parameters:
-            f.write(' #(\n')
+            f.write(" #(\n")
             param_list = list(parameters.keys())
             for i, param_name in enumerate(param_list):
                 if i < len(param_list) - 1:
-                    f.write(f'      .{param_name}({param_name}),\n')
+                    f.write(f"      .{param_name}({param_name}),\n")
                 else:
-                    f.write(f'      .{param_name}({param_name})\n')
-            f.write('  )')
-        
-        f.write(f' {inst_name} (\n')
-        
+                    f.write(f"      .{param_name}({param_name})\n")
+            f.write("  )")
+
+        f.write(f" {inst_name} (\n")
+
         for i, port in enumerate(ports):
-            port_name = port['name']
+            port_name = port["name"]
             if i < len(ports) - 1:
-                f.write(f'      .{port_name}({port_name}),\n')
+                f.write(f"      .{port_name}({port_name}),\n")
             else:
-                f.write(f'      .{port_name}({port_name})\n')
-        
-        f.write('  );\n\n')
-        
-        f.write('endmodule\n')
-    
-    print(f'测试平台已生成: {output_file}')
+                f.write(f"      .{port_name}({port_name})\n")
+
+        f.write("  );\n\n")
+
+        f.write("endmodule\n")
+
+    print(f"测试平台已生成: {output_file}")
 
 
 def main():
@@ -101,14 +101,14 @@ def main():
         print("参数太多，命令格式应该是：")
         print("python JSONTestbenchGen.py <JSON文件> <输出文件>")
         sys.exit(1)
-    
+
     json_file = argv[0]
     output_file = argv[1]
-    
+
     if not os.path.exists(json_file):
         print(f"错误: 找不到 JSON 文件 {json_file}")
         sys.exit(1)
-    
+
     generate_testbench(json_file, output_file)
 
 

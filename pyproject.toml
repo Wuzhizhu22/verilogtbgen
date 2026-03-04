@@ -5,7 +5,7 @@ description = "Verilog testbench generator"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "pyverilog>=1.3.0",
+    "pyslang>=10.0.0",
 ]
 
 [tool.uv]

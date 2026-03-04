@@ -1,13 +1,11 @@
-import os
-import sys
+import pyslang
 import json
+import os
 import re
-from pyverilog.vparser.parser import parse
-from pyverilog.ast_code_generator.codegen import ASTCodeGenerator
 
 
 def evaluate_simple_expr(expr):
-    """计算简单的算术表达式（只支持 +、- 和整数）"""
+    """计算简单的算术表达式（支持 +、-、*、/、% 和整数）"""
     try:
         expr = expr.strip()
 
@@ -18,6 +16,8 @@ def evaluate_simple_expr(expr):
 
         expr = expr.replace("[", "").replace("]", "")
 
+        expr = re.sub(r"(\d+)\s*/\s*(\d+)", r"\1//\2", expr)
+
         if ":" in expr:
             parts = expr.split(":")
             left = parts[0].strip()
@@ -26,231 +26,370 @@ def evaluate_simple_expr(expr):
             try:
                 left_val = eval(left)
                 right_val = eval(right)
-                return f"[{left_val}:{right_val}]"
+                return f"[{int(left_val)}:{int(right_val)}]"
             except:
                 return f"[{expr}]"
         else:
             try:
                 val = eval(expr)
-                return str(val)
+                return str(int(val))
             except:
                 return expr
     except:
         return expr
 
 
-def get_width_str(width_node):
-    if width_node is None:
-        return "1"
-    try:
-        codegen = ASTCodeGenerator()
-        return codegen.visit(width_node)
-    except:
-        return str(width_node)
+def substitute_params(expr, params):
+    """将参数替换到表达式中"""
+    if not expr:
+        return expr
+    result = expr
+    for param_name, param_value in params.items():
+        result = result.replace(param_name, param_value)
+    return result
 
 
-def analyze_verilog_file(file_path, debug=0):
+def has_params(expr, params):
+    """检查表达式是否包含参数"""
+    if not expr:
+        return False
+    for param_name in params.keys():
+        if param_name in expr:
+            return True
+    return False
+
+
+def calculate_default_width(width_expr, params):
+    """计算默认位宽"""
+    if not width_expr:
+        return ""
+    substituted = substitute_params(width_expr, params)
+    return evaluate_simple_expr(substituted)
+
+
+def expr_to_str(expr):
+    if not expr:
+        return ""
+    kind = expr.get("kind", "")
+    if kind == "IntegerLiteralExpression":
+        return expr.get("literal", {}).get("text", "")
+    elif kind == "IdentifierName":
+        return expr.get("identifier", {}).get("text", "")
+    elif kind == "ParenthesizedExpression":
+        inner = expr_to_str(expr.get("expression", {}))
+        return f"({inner})"
+    elif kind == "SubtractExpression":
+        left = expr_to_str(expr.get("left", {}))
+        right = expr_to_str(expr.get("right", {}))
+        return f"{left}-{right}"
+    elif kind == "AddExpression":
+        left = expr_to_str(expr.get("left", {}))
+        right = expr_to_str(expr.get("right", {}))
+        return f"{left}+{right}"
+    elif kind == "MultiplyExpression":
+        left = expr_to_str(expr.get("left", {}))
+        right = expr_to_str(expr.get("right", {}))
+        return f"{left}*{right}"
+    elif kind == "DivideExpression":
+        left = expr_to_str(expr.get("left", {}))
+        right = expr_to_str(expr.get("right", {}))
+        return f"{left}/{right}"
+    elif kind == "ModExpression":
+        left = expr_to_str(expr.get("left", {}))
+        right = expr_to_str(expr.get("right", {}))
+        return f"{left}%{right}"
+    return ""
+
+
+def get_width_from_dimension(dim_node):
+    if not dim_node:
+        return ""
+    specifier = dim_node.get("specifier", {})
+    if specifier.get("kind") == "RangeDimensionSpecifier":
+        selector = specifier.get("selector", {})
+        if selector.get("kind") == "SimpleRangeSelect":
+            left = selector.get("left", {})
+            right = selector.get("right", {})
+            left_str = expr_to_str(left)
+            right_str = expr_to_str(right)
+            if left_str and right_str:
+                return f"[{left_str}:{right_str}]"
+    return ""
+
+
+def extract_ansi_ports(data, params):
+    ports = []
+
+    def find_ansi_ports(node):
+        if isinstance(node, dict):
+            kind = node.get("kind", "")
+            if kind == "AnsiPortList":
+                port_list = node.get("ports", [])
+                for item in port_list:
+                    if isinstance(item, dict):
+                        port_kind = item.get("kind", "")
+                        if port_kind == "ImplicitAnsiPort":
+                            header = item.get("header", {})
+                            declarator = item.get("declarator", {})
+
+                            direction = header.get("direction", {}).get("text", "")
+                            data_type = header.get("dataType", {})
+                            dimensions = data_type.get("dimensions", [])
+
+                            width = ""
+                            if dimensions:
+                                width = get_width_from_dimension(dimensions[0])
+
+                            if not width:
+                                width = "1"
+
+                            port_info = {
+                                "name": declarator.get("name", {}).get("text", ""),
+                                "direction": direction,
+                                "width": width,
+                            }
+
+                            if has_params(width, params):
+                                port_info["default_width"] = calculate_default_width(width, params)
+
+                            if port_info["name"]:
+                                ports.append(port_info)
+                return
+            for value in node.values():
+                find_ansi_ports(value)
+        elif isinstance(node, list):
+            for item in node:
+                find_ansi_ports(item)
+
+    find_ansi_ports(data)
+    return ports
+
+
+def extract_non_ansi_ports(data, params):
+    ports = []
+
+    def find_ports(node):
+        if isinstance(node, dict):
+            kind = node.get("kind", "")
+            if kind == "PortDeclaration":
+                header = node.get("header", {})
+                declarators = node.get("declarators", [])
+                data_type = header.get("dataType", {})
+                dimensions = data_type.get("dimensions", [])
+
+                direction = header.get("direction", {}).get("text", "")
+
+                width = ""
+                if dimensions:
+                    width = get_width_from_dimension(dimensions[0])
+
+                if not width:
+                    width = "1"
+
+                default_width = calculate_default_width(width, params)
+
+                for decl in declarators:
+                    port_name = decl.get("name", {}).get("text", "")
+                    if port_name:
+                        port_info = {"name": port_name, "direction": direction, "width": width}
+
+                        if has_params(width, params):
+                            port_info["default_width"] = calculate_default_width(width, params)
+
+                        ports.append(port_info)
+                return
+            for value in node.values():
+                find_ports(value)
+        elif isinstance(node, list):
+            for item in node:
+                find_ports(item)
+
+    find_ports(data)
+    return ports
+
+
+def extract_ports_from_syntax_tree(data, params):
+    ansi_ports = extract_ansi_ports(data, params)
+    if ansi_ports:
+        return ansi_ports
+    return extract_non_ansi_ports(data, params)
+
+
+def extract_parameters_from_syntax_tree(data):
+    params = {}
+
+    def find_params(node):
+        if isinstance(node, dict):
+            kind = node.get("kind", "")
+            if kind == "ParameterDeclaration":
+                declarators = node.get("declarators", [])
+                for decl in declarators:
+                    name = decl.get("name", {}).get("text", "")
+                    initializer = decl.get("initializer", {})
+                    expr = initializer.get("expr", {})
+                    if name:
+                        value = expr_to_str(expr) if expr else ""
+                        params[name] = value
+                return
+            for value in node.values():
+                find_params(value)
+        elif isinstance(node, list):
+            for item in node:
+                find_params(item)
+
+    find_params(data)
+    return params
+
+
+def extract_module_name_from_syntax_tree(data):
+    def find_module(node):
+        if isinstance(node, dict):
+            kind = node.get("kind", "")
+            if kind == "ModuleDeclaration":
+                header = node.get("header", {})
+                name = header.get("name", {}).get("text", "")
+                return name
+            for value in node.values():
+                result = find_module(value)
+                if result:
+                    return result
+        elif isinstance(node, list):
+            for item in node:
+                result = find_module(item)
+                if result:
+                    return result
+        return None
+
+    return find_module(data)
+
+
+def extract_instances_from_syntax_tree(data):
+    instances = []
+
+    def find_instances(node):
+        if isinstance(node, dict):
+            kind = node.get("kind", "")
+            if kind == "HierarchyInstantiation":
+                module_type = node.get("type", {}).get("text", "")
+
+                instance_list = node.get("instances", [])
+                for inst in instance_list:
+                    if inst.get("kind") == "HierarchicalInstance":
+                        inst_name = inst.get("decl", {}).get("name", {}).get("text", "")
+
+                        params = {}
+                        param_node = node.get("parameters", {})
+                        if param_node.get("kind") == "ParameterValueAssignment":
+                            param_list = param_node.get("parameters", [])
+                            for p in param_list:
+                                if p.get("kind") == "NamedParamAssignment":
+                                    param_name = p.get("name", {}).get("text", "")
+                                    param_expr = p.get("expr", {})
+                                    param_value = expr_to_str(param_expr)
+                                    if param_name:
+                                        params[param_name] = param_value
+
+                        if inst_name and module_type:
+                            instances.append(
+                                {"module_type": module_type, "instance_name": inst_name, "parameters": params}
+                            )
+                return
+            for value in node.values():
+                find_instances(value)
+        elif isinstance(node, list):
+            for item in node:
+                find_instances(item)
+
+    find_instances(data)
+    return instances
+
+
+def analyze_with_slang(file_path, debug=False):
     if debug:
         print(f"分析文件: {file_path}\n")
         print("=" * 80)
 
-    import os
-    import sys
+    tree = pyslang.SyntaxTree.fromFile(file_path)
+    compilation = pyslang.Compilation()
+    compilation.addSyntaxTree(tree)
 
-    original_cwd = os.getcwd()
+    diagnostics = list(compilation.getAllDiagnostics())
+    if diagnostics and debug:
+        print(f"\n[诊断信息] ({len(diagnostics)} 条)")
+        for diag in diagnostics[:10]:
+            print(f"  - {diag}")
 
-    src_dir = os.path.dirname(__file__)
-    if src_dir not in sys.path:
-        sys.path.insert(0, src_dir)
-    os.chdir(src_dir)
+    data = json.loads(tree.to_json())
 
-    try:
-        ast, directives = parse([file_path])
-    finally:
-        os.chdir(original_cwd)
+    module_name = extract_module_name_from_syntax_tree(data)
+    parameters = extract_parameters_from_syntax_tree(data)
+    ports = extract_ports_from_syntax_tree(data, parameters)
+    instances = extract_instances_from_syntax_tree(data)
 
-    module_name = None
-    ports = []
-    instances = []
-    parameters = {}
+    if debug:
+        print(f"\n[模块名] {module_name}")
 
-    def traverse(node, indent=0):
-        nonlocal module_name, ports, instances, parameters
+        print(f"\n[参数]")
+        for name, value in parameters.items():
+            print(f"  {name} = {value}")
 
-        node_type = node.__class__.__name__
-        prefix = "  " * indent
+        print(f"\n[端口]")
+        for port in ports:
+            default_str = f" (default: {port['default_width']})" if "default_width" in port else ""
+            print(f"  {port['direction']} {port['name']} {port['width']}{default_str}")
 
-        if node_type == "ModuleDef":
-            module_name = node.name
-            if debug:
-                print(f"{prefix}[模块] {module_name}")
+        print(f"\n[实例化]")
+        for inst in instances:
+            param_str = ", ".join([f"{k}={v}" for k, v in inst["parameters"].items()])
+            param_str = f" #({param_str})" if param_str else ""
+            print(f"  {inst['module_type']}{param_str} {inst['instance_name']}")
 
-        elif node_type == "Parameter":
-            param_name = node.name
-            param_value = None
-            if hasattr(node, "children"):
-                for child in node.children():
-                    if child.__class__.__name__ == "Rvalue" and hasattr(child, "children"):
-                        for rchild in child.children():
-                            if rchild.__class__.__name__ == "IntConst":
-                                param_value = str(rchild.value) if hasattr(rchild, "value") else None
-            parameters[param_name] = param_value
-            if debug:
-                print(f"{prefix}[参数] {param_name} = {param_value}")
-
-        elif node_type in ["Input", "Output", "Inout"]:
-            width_str = get_width_str(node.width) if hasattr(node, "width") else "1"
-            port_info = {"name": node.name, "direction": node_type, "width": width_str}
-            ports.append(port_info)
-
-            display_width = width_str
-            if width_str != "1":
-                for param_name, param_value in parameters.items():
-                    if param_value is not None:
-                        display_width = display_width.replace(param_name, param_value)
-
-                display_width = evaluate_simple_expr(display_width)
-
-            if debug:
-                if display_width == "1":
-                    print(f"{prefix}[端口] {port_info['direction']} {port_info['name']}")
-                else:
-                    print(f"{prefix}[端口] {port_info['direction']} {port_info['name']} {display_width}")
-
-        elif node_type == "Instance":
-            inst_info = {"module": node.module, "instance": node.name}
-            instances.append(inst_info)
-            if debug:
-                print(f"{prefix}[实例] {inst_info['module']} u_{inst_info['instance']}")
-
-        for child in node.children():
-            traverse(child, indent + 1)
-
-    traverse(ast)
+    result = {"module_name": module_name, "parameters": parameters, "ports": ports, "instances": instances}
 
     if debug:
         print("\n" + "=" * 80)
         print("统计信息:")
-        print(f"  - 模块名: {module_name}")
-        print(f"  - 参数数量: {len(parameters)}")
-        print(f"  - 端口数量: {len(ports)}")
-        print(f"  - 子模块实例数量: {len(instances)}")
-        print("\n" + "=" * 80)
+        print(f"  - 模块名: {result['module_name']}")
+        print(f"  - 参数数量: {len(result['parameters'])}")
+        print(f"  - 端口数量: {len(result['ports'])}")
+        print(f"  - 实例数量: {len(result['instances'])}")
 
-    return {"module_name": module_name, "parameters": parameters, "ports": ports, "instances": instances}
-
-
-def save_analysis_result(result, output_path, debug=0):
-    """保存分析结果为 JSON 格式"""
-    parameters = result.get("parameters", {})
-
-    ports_with_resolved_width = []
-    for port in result["ports"]:
-        port_data = {"name": port["name"], "direction": port["direction"], "width": port["width"]}
-
-        resolved_width = port["width"]
-        if resolved_width != "1":
-            for param_name, param_value in parameters.items():
-                if param_value is not None:
-                    resolved_width = resolved_width.replace(param_name, param_value)
-
-            resolved_width = evaluate_simple_expr(resolved_width)
-
-            if resolved_width != port["width"]:
-                port_data["default_width"] = resolved_width
-
-        ports_with_resolved_width.append(port_data)
-
-    data = {
-        "module_name": result["module_name"],
-        "parameters": parameters,
-        "ports": ports_with_resolved_width,
-        "instances": result["instances"],
-    }
-    with open(output_path, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-    if debug:
-        print(f"已保存分析结果到: {output_path}")
+    return result, data
 
 
 def main():
-    base_dir = os.path.dirname(os.path.dirname(__file__))
+    import sys
+    import argparse
 
-    argv = sys.argv[1:]
-    debug = 0
+    parser = argparse.ArgumentParser(description="使用 slang 分析 Verilog/SystemVerilog 文件")
+    parser.add_argument("--input", required=True, help="输入的 Verilog/SystemVerilog 文件路径")
+    parser.add_argument("--output", required=True, help="输出目录路径")
+    parser.add_argument("--debug", action="store_true", help="调试模式")
+    parser.add_argument("--save-ast", action="store_true", help="保存 AST 树 (默认关闭)")
 
-    if len(argv) > 0 and argv[0] in ["--debug", "-d"]:
-        debug = 1
-        argv = argv[1:]
+    args = parser.parse_args()
 
-    if len(argv) < 1:
-        print("参数太少，命令格式应该是：")
-        print("python main.py [--debug|-d] <输入文件> [输出目录]")
-        print("示例：")
-        print("  python main.py rtl/gray2binary.v output")
-        print("  python main.py --debug rtl/gray2binary.v output")
-        sys.exit(1)
-
-    rtl_file = argv[0]
-    if not os.path.isabs(rtl_file):
-        rtl_file = os.path.join(base_dir, rtl_file)
-
-    if not os.path.exists(rtl_file):
-        print(f"错误: 找不到文件 {rtl_file}")
-        sys.exit(1)
-
-    if len(argv) >= 2:
-        output_dir = argv[1]
-        if not os.path.isabs(output_dir):
-            output_dir = os.path.join(base_dir, output_dir)
-    else:
-        output_dir = os.path.join(base_dir, "output")
+    rtl_file = args.input
+    output_dir = args.output
+    debug = args.debug
+    save_ast = args.save_ast
 
     os.makedirs(output_dir, exist_ok=True)
 
-    result = analyze_verilog_file(rtl_file, debug=debug)
-
-    if debug:
-        print("\n详细信息:")
-
-        parameters = result.get("parameters", {})
-        if parameters:
-            print("\n参数列表:")
-            for param_name, param_value in parameters.items():
-                print(f"  - {param_name} = {param_value}")
-
-        print("\n端口列表:")
-        for port in result["ports"]:
-            display_width = port["width"]
-            if display_width != "1":
-                for param_name, param_value in parameters.items():
-                    if param_value is not None:
-                        display_width = display_width.replace(param_name, param_value)
-
-                display_width = evaluate_simple_expr(display_width)
-
-            if display_width == "1":
-                print(f"  - {port['direction']} {port['name']}")
-            else:
-                if display_width != port["width"]:
-                    print(f"  - {port['direction']} {port['name']} {port['width']} (默认值: {display_width})")
-                else:
-                    print(f"  - {port['direction']} {port['name']} {port['width']}")
-
-        print("\n子模块实例:")
-        for inst in result["instances"]:
-            print(f"  - {inst['module']}")
-
-        print("\n" + "=" * 80)
-        print("保存文件...")
+    result, ast_data = analyze_with_slang(rtl_file, debug=debug)
 
     rtl_basename = os.path.splitext(os.path.basename(rtl_file))[0]
-    analysis_file = os.path.join(output_dir, f"{rtl_basename}_analysis.json")
-    save_analysis_result(result, analysis_file, debug=debug)
+    output_file = os.path.join(output_dir, f"{rtl_basename}_analysis.json")
+    with open(output_file, "w", encoding="utf-8") as f:
+        json.dump(result, f, ensure_ascii=False, indent=2)
 
-    if debug:
-        print("\n" + "=" * 80)
-        print("所有文件已保存完成！")
+    print(f"\n已保存分析结果到: {output_file}")
+
+    if save_ast:
+        ast_file = os.path.join(output_dir, f"{rtl_basename}_ast.json")
+        with open(ast_file, "w", encoding="utf-8") as f:
+            json.dump(ast_data, f, ensure_ascii=False, indent=2)
+        print(f"已保存 AST 树到: {ast_file}")
 
 
 if __name__ == "__main__":
