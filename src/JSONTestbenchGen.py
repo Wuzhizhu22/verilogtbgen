@@ -34,7 +34,7 @@ def generate_testbench(json_file, output_file):
                 f.write(f"  parameter {param_name} = {param_value};\n")
             f.write("\n")
 
-        f.write("  // Signals\n")
+        f.write("  //Port Signals\n")
         for port in ports:
             port_name = port["name"]
             direction = port["direction"]
@@ -51,16 +51,23 @@ def generate_testbench(json_file, output_file):
                 else:
                     f.write(f"  wire {width} {port_name};\n")
 
-        f.write("\n\n")
+        f.write("\n")
+        f.write("  //TODO!:ADD Internal signals declaration for debug\n\n")
+        f.write("  //TODO!:ADD Clock generation if necessary\n\n")
 
         f.write("  initial begin\n")
+        f.write("    // Initialize signals\n")
 
         for port in ports:
             if port["direction"] == "input":
                 port_name = port["name"]
                 f.write(f"    {port_name} = 'd0;\n")
 
-        f.write("  end\n\n\n")
+        f.write("\n")
+        f.write("    //TODO!: Apply test input patterns and stimulus to DUT\n\n")
+        f.write("  end\n\n")
+
+        f.write("  //TODO!: Monitor signals by $display()\n\n")
 
         f.write(f"  {module_name}")
         if parameters:
@@ -83,6 +90,8 @@ def generate_testbench(json_file, output_file):
                 f.write(f"      .{port_name}({port_name})\n")
 
         f.write("  );\n\n")
+
+        f.write("  //TODO!: Connect internal signals for debug\n\n")
 
         f.write("endmodule\n")
 
